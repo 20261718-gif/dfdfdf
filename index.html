@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>핑크 요정 로그라이크</title>
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background: #2b142b; font-family: 'Malgun Gothic', sans-serif; user-select: none; }
+        canvas { display: block; cursor: crosshair; }
+        
+        #ui { position: absolute; top: 15px; left: 15px; color: #ff99cc; pointer-events: none; z-index: 10; }
+        .stat-box { background: rgba(20,0,20,0.8); padding: 15px; border-radius: 12px; border: 2px solid #ff69b4; line-height: 1.6; box-shadow: 0 0 15px rgba(255,105,180,0.3); }
+        
+        #xp-container { position: absolute; top: 0; left: 0; width: 100%; height: 12px; background: #222; z-index: 20; }
+        #xp-bar { width: 0%; height: 100%; background: linear-gradient(90deg, #00ffff, #0088ff); transition: width 0.3s; box-shadow: 0 0 10px #00ffff; }
+
+        #level-up-modal { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(30, 0, 30, 0.95); border: 4px solid #ff69b4; border-radius: 20px;
+            padding: 30px; display: none; z-index: 100; color: white; text-align: center; width: 600px;
+            box-shadow: 0 0 40px rgba(255, 105, 180, 0.6);
+        }
+        #skill-list { display: flex; justify-content: space-between; gap: 15px; margin-top: 20px; }
+        
+        .skill-card { 
+            flex: 1; background: #2a0a2a; border: 2px solid #ff1493; border-radius: 12px; 
+            padding: 20px 10px; cursor: pointer; transition: all 0.2s;
+            display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+        }
+        .skill-card:hover { background: #4a104a; transform: translateY(-10px) scale(1.05); box-shadow: 0 10px 20px rgba(255,20,147,0.5); }
+        
+        .skill-icon { font-size: 50px; margin-bottom: 15px; filter: drop-shadow(0 0 10px rgba(255,255,255,0.5)); }
+        .skill-title { font-size: 18px; font-weight: bold; color: #ff99cc; margin-bottom: 8px; }
+        .skill-desc { font-size: 13px; color: #ddd; line-height: 1.4; word-break: keep-all; }
+    </style>
+</head>
+<body>
+    <div id="xp-container"><div id="xp-bar"></div></div>
+    <div id="ui">
+        <div class="stat-box">
+            <b>LV:</b> <span id="lv">1</span><br>
+            <b>HP:</b> <span id="hp">100</span> / <span id="maxhp">100</span><br>
+            <b>ATK:</b> <span id="atk">40</span> | <b>SPD:</b> <span id="spd">3.5</span>
+        </div>
+    </div>
+
+    <div id="level-up-modal">
+        <h1 style="color: #ff69b4; margin: 0 0 10px 0; text-shadow: 0 0 10px #ff69b4;">✨ LEVEL UP! ✨</h1>
+        <p style="color: #ccc; margin-bottom: 20px;">획득할 능력을 선택하세요</p>
+        <div id="skill-list"></div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+window.onload = function() {
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const modal = document.getElementById('level-up-modal');
+    const skillList = document.getElementById('skill-list');
+
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // 월드 좌표 기준 플레이어 위치
+    let player = { 
+        x: 0, y: 0, r: 20, 
+        hp: 100, maxHp: 100, atk: 40, speed: 4.5, 
+        lv: 1, xp: 0, nextXp: 100 
+    };
+    
+    let enemies = [], gems = [], lasers = [], keys = {};
+    let mouseX = canvas.width/2, mouseY = canvas.height/2;
+    let isPaused = false;
+    let laserWidth = 8;
+    let xpMult = 1;
+
+    window.addEventListener('keydown', e => keys[e.code] = true);
+    window.addEventListener('keyup', e => keys[e.code] = false);
+    window.addEventListener('mousemove', e => { mouseX = e.clientX; mouseY = e.clientY; });
+
+    function getDistToLine(px, py, x1, y1, x2, y2) {
+        const A = px - x1, B = py - y1, C = x2 - x1, D = y2 - y1;
+        const dot = A * C + B * D;
+        const lenSq = C * C + D * D;
+        let param = -1;
+        if (lenSq !== 0) param = dot / lenSq;
+        let xx, yy;
+        if (param < 0) { xx = x1; yy = y1; }
+        else if (param > 1) { xx = x2; yy = y2; }
+        else { xx = x1 + param * C; yy = y1 + param * D; }
+        const dx = px - xx, dy = py - yy;
+        return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    // 마우스 클릭 시 월드 좌표로 변환하여 발사
+    window.addEventListener('mousedown', () => {
+        if(isPaused) return;
+        const camX = player.x - canvas.width / 2;
+        const camY = player.y - canvas.height / 2;
+        const targetX = mouseX + camX;
+        const targetY = mouseY + camY;
+
+        const angle = Math.atan2(targetY - player.y, targetX - player.x);
+        const dist = 2000;
+        let endX = player.x + Math.cos(angle) * dist;
+        let endY = player.y + Math.sin(angle) * dist;
+        
+        let hitEnemy = null;
+        let closestDistToPlayer = Infinity;
+
+        enemies.forEach((en, i) => {
+            const distToLaser = getDistToLine(en.x, en.y, player.x, player.y, endX, endY);
+            if (distToLaser <= en.r + (laserWidth / 2)) {
+                const distToPlayer = Math.hypot(en.x - player.x, en.y - player.y);
+                if (distToPlayer < closestDistToPlayer) {
+                    closestDistToPlayer = distToPlayer;
+                    hitEnemy = { index: i, enemy: en };
+                }
+            }
+        });
+
+        if (hitEnemy) {
+            let en = hitEnemy.enemy;
+            endX = player.x + Math.cos(angle) * closestDistToPlayer;
+            endY = player.y + Math.sin(angle) * closestDistToPlayer;
+            
+            en.hp -= player.atk;
+            if (en.hp <= 0) {
+                gems.push({ x: en.x, y: en.y, val: Math.random() > 0.5 ? 30 : 60, color: Math.random() > 0.5 ? '#00ffff
